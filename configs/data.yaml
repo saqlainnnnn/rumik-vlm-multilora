@@ -1,0 +1,35 @@
+target_sample_rate: 24000
+seed: 42
+
+qc:
+  min_duration_sec: 1.5
+  max_duration_sec: 20.0
+  max_clipping_ratio: 0.01
+  min_rms_dbfs: -45.0
+  min_snr_db: 15.0
+  min_text_chars: 3
+  frame_ms: 20
+
+adapter_selection:
+  max_hours_per_adapter: 6.0
+  min_vaani_speaker_hours: 1.0
+  target_gender: "male"
+  studio_preferred_styles:
+    - "neutral"
+    - "news"
+    - "narration"
+    - "wikipedia"
+    - "book"
+  conv_preferred_styles:
+    - "conversational"
+    - "happy"
+    - "excited"
+    - "sad"
+    - "angry"
+    - "surprise"
+    - "fear"
+    - "disgust"
+    - "command"
+
+vaani_replay_transcript_limit: 2000
+vaani_holdout_transcript_limit: 200

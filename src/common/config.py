@@ -15,6 +15,7 @@ class DatasetSourceConfig(BaseModel):
     """Configuration for a Hugging Face or local audio dataset source."""
 
     repo_id: str = Field(..., min_length=1)
+    config_name: str | None = None
     split: str = Field(default="train", min_length=1)
     language: str = Field(default="Hindi", min_length=1)
     gated: bool = False

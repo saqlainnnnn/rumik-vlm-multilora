@@ -35,3 +35,6 @@ jobs:
 
       - name: Verify Ticket 03 compatibility gate dry-run
         run: .venv/bin/python -m src.bench.check_vllm_compat --dry-run
+
+      - name: Verify Ticket 06 ingestion and Audio QC dry-run
+        run: .venv/bin/python -m src.data.ingest --dry-run --output-dir /tmp/ci_ingest_dry_run

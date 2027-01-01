@@ -6,11 +6,13 @@ artifact_hub_namespace: ""
 datasets:
   rasa:
     repo_id: "ai4bharat/Rasa"
+    config_name: "Hindi"
     split: "train"
     language: "Hindi"
     gated: true
   vaani:
-    repo_id: "ARTPARK-IISc/Vaani"
+    repo_id: "ARTPARK-IISc/Vaani-transcription-part"
+    config_name: "audio/Hindi"
     split: "train"
     language: "Hindi"
     gated: true
