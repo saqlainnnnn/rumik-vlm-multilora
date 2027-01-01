@@ -1,0 +1,29 @@
+target_modules:
+  - "q_proj"
+  - "k_proj"
+  - "v_proj"
+  - "o_proj"
+  - "gate_proj"
+  - "up_proj"
+  - "down_proj"
+
+rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+max_adapter_size_mb: 80.0
+
+pad_token_id: 0
+ignore_index: -100
+max_seq_len: 2048
+
+learning_rate: 0.0001
+weight_decay: 0.01
+warmup_ratio: 0.05
+epochs: 3
+micro_batch_size: 2
+gradient_accumulation_steps: 8
+max_grad_norm: 1.0
+gradient_checkpointing: true
+bf16: true
+save_every_steps: 200
+seed: 42

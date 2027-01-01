@@ -41,3 +41,6 @@ jobs:
 
       - name: Verify Ticket 07 Mimi pre-tokenization & self-replay dry-run
         run: .venv/bin/python -m src.data.prepare_shards --dry-run --output-dir /tmp/ci_shards_dry_run
+
+      - name: Verify Ticket 08 PEFT voice LoRA trainer dry-run
+        run: .venv/bin/python -m src.train.train_lora --adapter male_hi_studio --dry-run --output-dir /tmp/ci_train_dry_run
