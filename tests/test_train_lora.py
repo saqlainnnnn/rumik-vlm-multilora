@@ -24,6 +24,9 @@ def test_load_train_config_defaults() -> None:
     cfg = load_train_config(REPO_ROOT / "configs" / "train" / "lora_default.yaml")
     assert cfg.rank == 16
     assert cfg.lora_alpha == 32
+    assert cfg.micro_batch_size == 1
+    assert cfg.gradient_accumulation_steps == 16
+    assert cfg.log_every_steps == 25
     assert cfg.max_adapter_size_mb == 80.0
     assert cfg.pad_token_id == 0
     assert cfg.ignore_index == -100

@@ -38,11 +38,12 @@ class TrainLoRAConfig(BaseModel):
     weight_decay: float = Field(default=0.01, ge=0.0, le=1.0)
     warmup_ratio: float = Field(default=0.05, ge=0.0, lt=0.5)
     epochs: int = Field(default=3, ge=1, le=50)
-    micro_batch_size: int = Field(default=2, ge=1, le=64)
-    gradient_accumulation_steps: int = Field(default=8, ge=1, le=128)
+    micro_batch_size: int = Field(default=1, ge=1, le=64)
+    gradient_accumulation_steps: int = Field(default=16, ge=1, le=128)
     max_grad_norm: float = Field(default=1.0, gt=0.0)
     gradient_checkpointing: bool = True
     bf16: bool = True
+    log_every_steps: int = Field(default=25, ge=1)
     save_every_steps: int = Field(default=200, ge=1)
     seed: int = 42
 
@@ -82,11 +83,14 @@ class TrainRunSummary(BaseModel):
     val_target_examples: int
     val_replay_examples: int
     epochs_completed: int
+    baseline_val_target_loss: float | None = None
+    baseline_val_replay_loss: float | None = None
     best_val_target_loss: float | None = None
     final_val_replay_loss: float | None = None
     adapter_dir: str
     adapter_size_mb: float
     within_size_budget: bool
+    preview_wavs: list[str] = Field(default_factory=list)
     hf_hub_repo_id: str | None = None
     history: list[EpochMetrics] = Field(default_factory=list)
 

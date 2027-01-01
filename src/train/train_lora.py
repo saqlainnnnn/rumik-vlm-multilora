@@ -21,12 +21,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import math
 import random
 import sys
 import tempfile
+import time
+import wave
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -207,14 +210,100 @@ def _run_dry_run_training(
         val_target_examples=len(val_target_examples),
         val_replay_examples=len(val_replay_examples),
         epochs_completed=train_config.epochs,
+        baseline_val_target_loss=3.8 if val_target_examples else None,
+        baseline_val_replay_loss=2.1 if val_replay_examples else None,
         best_val_target_loss=best_val_target,
         final_val_replay_loss=final_val_replay,
         adapter_dir=str(output_dir),
         adapter_size_mb=simulated_mb,
         within_size_budget=simulated_mb <= train_config.max_adapter_size_mb,
+        preview_wavs=[],
         hf_hub_repo_id=None,
         history=history,
     )
+
+
+def _save_peft_adapter_bf16(model: Any, output_dir: Path, *, cast_bf16: bool = True) -> None:
+    """Save PEFT adapter and cast float32 weights to BF16 so size stays ~57.66 MB (<= 80 MB)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(str(output_dir))
+    if not cast_bf16:
+        return
+    st_path = output_dir / "adapter_model.safetensors"
+    if not st_path.exists():
+        return
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    tensors = load_file(str(st_path))
+    casted = {
+        k: (v.to(torch.bfloat16) if v.dtype == torch.float32 else v) for k, v in tensors.items()
+    }
+    save_file(casted, str(st_path))
+
+
+def _generate_preview_wavs(
+    *,
+    model: Any,
+    base_model_id: str,
+    speaker_tag: str,
+    output_dir: Path,
+    device: Any,
+) -> list[str]:
+    """Synthesize 1 short Hindi + 1 Hinglish preview WAV right after training for instant QA."""
+    import torch
+    from transformers import AutoFeatureExtractor, AutoTokenizer, MimiModel
+
+    saved: list[str] = []
+    try:
+        model.eval()
+        if hasattr(model, "gradient_checkpointing_disable"):
+            model.gradient_checkpointing_disable()
+        model.config.use_cache = True
+        if hasattr(model, "base_model") and hasattr(model.base_model, "model"):
+            model.base_model.model.config.use_cache = True
+
+        tokenizer = AutoTokenizer.from_pretrained(base_model_id, trust_remote_code=True)
+        dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+        mimi = (
+            MimiModel.from_pretrained(base_model_id, subfolder="codec", dtype=dtype)
+            .eval()
+            .to(device)
+        )
+        feat_ext = AutoFeatureExtractor.from_pretrained(base_model_id, subfolder="codec")
+        sr = int(feat_ext.sampling_rate)
+
+        prompts = [
+            ("preview_hi.wav", "नमस्ते, मेरा नाम कबीर है और आज का मौसम बहुत सुहावना है।"),
+            ("preview_hinglish.wav", "अरे यार, आज office का traffic तो सच में बहुत crazy था!"),
+        ]
+        for fname, text in prompts:
+            prompt = f"<text>{speaker_tag}: {text}<audio>"
+            inputs = tokenizer(prompt, return_tensors="pt").to(device)
+            with torch.inference_mode():
+                out_ids = model.generate_audio(
+                    **inputs,
+                    max_new_tokens=800,
+                    min_new_tokens=8,
+                    temperature=0.8,
+                    top_k=30,
+                    do_sample=True,
+                )[0].tolist()
+                audio_tokens = out_ids[inputs.input_ids.shape[1] :]
+                codes = model.audio_tokens_to_codes(audio_tokens).to(device)
+                wav_tensor = mimi.decode(codes).audio_values[0, 0].float().cpu().clamp(-1, 1)
+            pcm = (wav_tensor.numpy() * 32767).astype("<i2")
+            wav_path = output_dir / fname
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+            saved.append(str(wav_path))
+            logger.info("Saved post-training audio preview: %s", wav_path)
+    except Exception as exc:
+        logger.warning("Post-training audio preview skipped due to error: %s", exc)
+    return saved
 
 
 def _evaluate_split_loss(
@@ -231,6 +320,7 @@ def _evaluate_split_loss(
     model.eval()
     total_loss = 0.0
     total_batches = 0
+    use_autocast = train_config.bf16 and device.type == "cuda"
     with torch.inference_mode():
         for batch_items in _iter_batches(
             examples, train_config.micro_batch_size, shuffle=False, seed=train_config.seed
@@ -240,22 +330,31 @@ def _evaluate_split_loss(
                 pad_token_id=train_config.pad_token_id,
                 ignore_index=train_config.ignore_index,
             )
-            outputs = model(
-                input_ids=torch.tensor(collated["input_ids"], dtype=torch.long, device=device),
-                attention_mask=torch.tensor(
-                    collated["attention_mask"], dtype=torch.long, device=device
-                ),
-                labels=torch.tensor(collated["labels"], dtype=torch.long, device=device),
+            amp_ctx = (
+                torch.amp.autocast("cuda", dtype=torch.bfloat16)
+                if use_autocast
+                else contextlib.nullcontext()
             )
-            total_loss += float(outputs.loss.item())
-            total_batches += 1
+            with amp_ctx:
+                outputs = model(
+                    input_ids=torch.tensor(collated["input_ids"], dtype=torch.long, device=device),
+                    attention_mask=torch.tensor(
+                        collated["attention_mask"], dtype=torch.long, device=device
+                    ),
+                    labels=torch.tensor(collated["labels"], dtype=torch.long, device=device),
+                )
+            loss_val = float(outputs.loss.item())
+            if math.isfinite(loss_val):
+                total_loss += loss_val
+                total_batches += 1
     model.train()
-    return round(total_loss / max(total_batches, 1), 4)
+    return round(total_loss / max(total_batches, 1), 4) if total_batches > 0 else None
 
 
 def _run_live_peft_training(
     *,
     adapter_name: str,
+    speaker_tag: str,
     models_config: ModelRegistryConfig,
     train_config: TrainLoRAConfig,
     train_records: Sequence[TokenizedTrainingRecord],
@@ -263,6 +362,7 @@ def _run_live_peft_training(
     val_replay_records: Sequence[TokenizedTrainingRecord],
     output_dir: Path,
     resume_from: Path | None = None,
+    preview_wav: bool = False,
     hf_repo_id: str | None = None,
     hf_private: bool = True,
 ) -> TrainRunSummary:
@@ -363,8 +463,21 @@ def _run_live_peft_training(
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoints_dir = output_dir / "checkpoints"
     history: list[EpochMetrics] = []
+    use_autocast = train_config.bf16 and device.type == "cuda"
+
+    # Step-0 baseline evaluation so epoch-1 improvements and replay retention are measurable.
+    baseline_val_target = _evaluate_split_loss(model, val_target_examples, train_config, device)
+    baseline_val_replay = _evaluate_split_loss(model, val_replay_examples, train_config, device)
+    logger.info(
+        "Step 0 baseline | val_target=%s | val_replay=%s | total_opt_steps=%d",
+        baseline_val_target,
+        baseline_val_replay,
+        total_opt_steps,
+    )
+
     best_val_target: float | None = None
     global_step = 0
+    train_start_t = time.monotonic()
 
     for epoch in range(1, train_config.epochs + 1):
         model.train()
@@ -376,6 +489,9 @@ def _run_live_peft_training(
             seed=train_config.seed + epoch,
         )
         epoch_loss_sum = 0.0
+        epoch_valid_batches = 0
+        window_loss_sum = 0.0
+        window_valid_batches = 0
         accum_counter = 0
 
         for step_idx, batch_items in enumerate(batches, start=1):
@@ -384,24 +500,46 @@ def _run_live_peft_training(
                 pad_token_id=train_config.pad_token_id,
                 ignore_index=train_config.ignore_index,
             )
-            outputs = model(
-                input_ids=torch.tensor(collated["input_ids"], dtype=torch.long, device=device),
-                attention_mask=torch.tensor(
-                    collated["attention_mask"], dtype=torch.long, device=device
-                ),
-                labels=torch.tensor(collated["labels"], dtype=torch.long, device=device),
+            amp_ctx = (
+                torch.amp.autocast("cuda", dtype=torch.bfloat16)
+                if use_autocast
+                else contextlib.nullcontext()
             )
+            with amp_ctx:
+                outputs = model(
+                    input_ids=torch.tensor(collated["input_ids"], dtype=torch.long, device=device),
+                    attention_mask=torch.tensor(
+                        collated["attention_mask"], dtype=torch.long, device=device
+                    ),
+                    labels=torch.tensor(collated["labels"], dtype=torch.long, device=device),
+                )
             raw_loss = float(outputs.loss.item())
+            if not math.isfinite(raw_loss):
+                logger.warning(
+                    "Non-finite loss (%s) at epoch %d batch %d; skipping.",
+                    raw_loss,
+                    epoch,
+                    step_idx,
+                )
+                optimizer.zero_grad(set_to_none=True)
+                accum_counter = 0
+                continue
+
             epoch_loss_sum += raw_loss
+            epoch_valid_batches += 1
+            window_loss_sum += raw_loss
+            window_valid_batches += 1
             scaled_loss = outputs.loss / train_config.gradient_accumulation_steps
             scaled_loss.backward()
             accum_counter += 1
 
             is_last_batch = step_idx == len(batches)
             if accum_counter == train_config.gradient_accumulation_steps or is_last_batch:
-                torch.nn.utils.clip_grad_norm_(
-                    [p for p in model.parameters() if p.requires_grad],
-                    train_config.max_grad_norm,
+                grad_norm = float(
+                    torch.nn.utils.clip_grad_norm_(
+                        [p for p in model.parameters() if p.requires_grad],
+                        train_config.max_grad_norm,
+                    )
                 )
                 optimizer.step()
                 scheduler.step()
@@ -409,12 +547,38 @@ def _run_live_peft_training(
                 accum_counter = 0
                 global_step += 1
 
+                if global_step == 1 or global_step % train_config.log_every_steps == 0:
+                    elapsed = max(time.monotonic() - train_start_t, 1e-3)
+                    sec_per_step = elapsed / global_step
+                    eta_min = (total_opt_steps - global_step) * sec_per_step / 60.0
+                    vram_gb = (
+                        torch.cuda.max_memory_allocated() / (1024**3)
+                        if device.type == "cuda"
+                        else 0.0
+                    )
+                    win_loss = window_loss_sum / max(window_valid_batches, 1)
+                    window_loss_sum = 0.0
+                    window_valid_batches = 0
+                    logger.info(
+                        "Epoch %d/%d | step %d/%d | loss=%.4f | grad_norm=%.2f | "
+                        "lr=%.2e | peak_vram=%.2fGB | ETA=%.1fm",
+                        epoch,
+                        train_config.epochs,
+                        global_step,
+                        total_opt_steps,
+                        win_loss,
+                        grad_norm,
+                        float(scheduler.get_last_lr()[0]),
+                        vram_gb,
+                        eta_min,
+                    )
+
                 if global_step % train_config.save_every_steps == 0:
                     ckpt_path = checkpoints_dir / f"step_{global_step:06d}"
-                    model.save_pretrained(str(ckpt_path))
-                    logger.info("Saved intermediate checkpoint to %s", ckpt_path)
+                    _save_peft_adapter_bf16(model, ckpt_path, cast_bf16=train_config.bf16)
+                    logger.info("Saved intermediate BF16 checkpoint to %s", ckpt_path)
 
-        avg_train_loss = round(epoch_loss_sum / max(len(batches), 1), 4)
+        avg_train_loss = round(epoch_loss_sum / max(epoch_valid_batches, 1), 4)
         val_t_loss = _evaluate_split_loss(model, val_target_examples, train_config, device)
         val_r_loss = _evaluate_split_loss(model, val_replay_examples, train_config, device)
         current_lr = float(scheduler.get_last_lr()[0])
@@ -429,21 +593,24 @@ def _run_live_peft_training(
         )
         history.append(metrics)
         logger.info(
-            "Epoch %d/%d | step=%d | train=%.4f | val_target=%s | val_replay=%s | lr=%.2e",
+            "Epoch %d/%d DONE | step=%d | train=%.4f | val_target=%s (base=%s) | "
+            "val_replay=%s (base=%s) | lr=%.2e",
             epoch,
             train_config.epochs,
             global_step,
             avg_train_loss,
             val_t_loss,
+            baseline_val_target,
             val_r_loss,
+            baseline_val_replay,
             current_lr,
         )
 
         # Save best checkpoint whenever target validation improves (or on final epoch if no val).
         if val_t_loss is None or best_val_target is None or val_t_loss < best_val_target:
             best_val_target = val_t_loss
-            model.save_pretrained(str(output_dir))
-            logger.info("Updated best PEFT LoRA adapter in %s", output_dir)
+            _save_peft_adapter_bf16(model, output_dir, cast_bf16=train_config.bf16)
+            logger.info("Updated best BF16 PEFT LoRA adapter in %s", output_dir)
 
     size_mb = measure_adapter_size_mb(output_dir)
     within_budget = size_mb <= train_config.max_adapter_size_mb
@@ -452,6 +619,16 @@ def _run_live_peft_training(
             "Exported adapter size %.2f MB exceeds configured budget %.2f MB",
             size_mb,
             train_config.max_adapter_size_mb,
+        )
+
+    preview_wavs: list[str] = []
+    if preview_wav:
+        preview_wavs = _generate_preview_wavs(
+            model=model,
+            base_model_id=models_config.base_model_id,
+            speaker_tag=speaker_tag,
+            output_dir=output_dir,
+            device=device,
         )
 
     if hf_repo_id:
@@ -472,11 +649,14 @@ def _run_live_peft_training(
         val_target_examples=len(val_target_examples),
         val_replay_examples=len(val_replay_examples),
         epochs_completed=train_config.epochs,
+        baseline_val_target_loss=baseline_val_target,
+        baseline_val_replay_loss=baseline_val_replay,
         best_val_target_loss=best_val_target,
         final_val_replay_loss=history[-1].val_replay_loss if history else None,
         adapter_dir=str(output_dir),
         adapter_size_mb=size_mb,
         within_size_budget=within_budget,
+        preview_wavs=preview_wavs,
         hf_hub_repo_id=hf_repo_id,
         history=history,
     )
@@ -491,6 +671,7 @@ def run_train_lora(
     output_dir: Path,
     dry_run: bool = False,
     resume_from: Path | None = None,
+    preview_wav: bool = False,
     hf_repo_id: str | None = None,
     hf_private: bool = True,
 ) -> TrainRunSummary:
@@ -538,8 +719,13 @@ def run_train_lora(
                 output_dir=output_dir,
             )
         else:
+            speaker_tag = next(
+                (a.speaker_tag for a in models_config.adapters if a.name == adapter_name),
+                train_records[0].speaker_tag,
+            )
             summary = _run_live_peft_training(
                 adapter_name=adapter_name,
+                speaker_tag=speaker_tag,
                 models_config=models_config,
                 train_config=train_config,
                 train_records=train_records,
@@ -547,6 +733,7 @@ def run_train_lora(
                 val_replay_records=val_replay_records,
                 output_dir=output_dir,
                 resume_from=resume_from,
+                preview_wav=preview_wav,
                 hf_repo_id=hf_repo_id,
                 hf_private=hf_private,
             )
@@ -578,8 +765,10 @@ def format_train_summary(summary: TrainRunSummary) -> str:
             f"Dataset Splits   : train={summary.train_examples}, "
             f"val_target={summary.val_target_examples}, val_replay={summary.val_replay_examples}"
         ),
-        f"Best Val Target  : {summary.best_val_target_loss}",
-        f"Final Val Replay : {summary.final_val_replay_loss}",
+        f"Best Val Target  : {summary.best_val_target_loss} "
+        f"(baseline={summary.baseline_val_target_loss})",
+        f"Final Val Replay : {summary.final_val_replay_loss} "
+        f"(baseline={summary.baseline_val_replay_loss})",
         (
             f"Adapter Artifact : {summary.adapter_dir} "
             f"({summary.adapter_size_mb:.2f} MB, within_budget={summary.within_size_budget})"
@@ -636,6 +825,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Optional override for number of training epochs.",
     )
     parser.add_argument(
+        "--preview-wav",
+        action="store_true",
+        help="Synthesize short Hindi + Hinglish preview WAVs after live GPU training.",
+    )
+    parser.add_argument(
         "--hf-repo-id",
         type=str,
         default=None,
@@ -676,6 +870,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir=args.output_dir,
         dry_run=args.dry_run,
         resume_from=args.resume_from,
+        preview_wav=args.preview_wav,
         hf_repo_id=args.hf_repo_id,
         hf_private=not args.hf_public,
     )
