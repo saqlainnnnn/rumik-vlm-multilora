@@ -202,6 +202,22 @@ def _write_dummy_safetensors(
     return len(tensors)
 
 
+def _resolve_vllm_model_cls(registry: Any, architectures: Sequence[str]) -> type[Any] | None:
+    """Resolve a registered vLLM model class cleanly across vLLM versions."""
+    for arch in architectures:
+        try:
+            cls = registry._try_load_model_cls(arch)
+            if cls is not None:
+                return cls  # type: ignore[no-any-return]
+        except Exception:
+            pass
+    try:
+        cls, _ = registry.resolve_model_cls(architectures)
+        return cls  # type: ignore[no-any-return]
+    except Exception:
+        return None
+
+
 def list_vllm_general_plugins() -> list[str]:
     """Return installed vllm.general_plugins entrypoint names."""
     try:
@@ -301,25 +317,27 @@ def probe_vllm_lora_live(
                 ),
             )
 
+        # Check SupportsLoRA on the registered class across vLLM 0.6..0.23+ APIs.
         try:
             from vllm.model_executor.models.interfaces import supports_lora
 
-            model_cls, _ = ModelRegistry.resolve_model_cls(inspection.architectures)
-            lora_supported = bool(supports_lora(model_cls))
-            if not lora_supported:
-                return VllmProbeResult(
-                    vllm_installed=True,
-                    vllm_version=vllm_version,
-                    registered_plugins=plugins,
-                    architecture_registered=True,
-                    lora_interface_supported=False,
-                    inference_succeeded=False,
-                    error_type="UnsupportedLoRA",
-                    error_message=(
-                        f"Resolved vLLM class {model_cls.__name__} does not implement "
-                        "SupportsLoRA."
-                    ),
-                )
+            model_cls = _resolve_vllm_model_cls(ModelRegistry, inspection.architectures)
+            if model_cls is not None:
+                lora_supported = bool(supports_lora(model_cls))
+                if not lora_supported:
+                    return VllmProbeResult(
+                        vllm_installed=True,
+                        vllm_version=vllm_version,
+                        registered_plugins=plugins,
+                        architecture_registered=True,
+                        lora_interface_supported=False,
+                        inference_succeeded=False,
+                        error_type="UnsupportedLoRA",
+                        error_message=(
+                            f"Resolved vLLM class {model_cls.__name__} does not implement "
+                            "SupportsLoRA."
+                        ),
+                    )
         except Exception as exc:
             logger.debug("Could not pre-check supports_lora interface: %s", exc)
 
@@ -335,14 +353,23 @@ def probe_vllm_lora_live(
             enforce_eager=True,
             trust_remote_code=trust_remote_code,
         )
-        sampling_params = SamplingParams(temperature=0.0, max_tokens=16)
+        stop_ids: list[int] | None = None
+        raw_end_id = inspection.audio_related_config.get("audio_end_token_id")
+        if isinstance(raw_end_id, int):
+            stop_ids = [raw_end_id]
+
+        sampling_params = SamplingParams(
+            temperature=0.0,
+            max_tokens=16,
+            stop_token_ids=stop_ids,
+        )
         lora_request = LoRARequest(
             lora_name="phase0_dummy_gate",
             lora_int_id=1,
             lora_path=adapter_info.adapter_dir,
         )
         outputs = llm.generate(
-            ["<text>Namaste, Phase 0 LoRA probe.</text><audio>"],
+            ["<text>Ira: Namaste, Phase 0 LoRA probe.<audio>"],
             sampling_params=sampling_params,
             lora_request=lora_request,
         )

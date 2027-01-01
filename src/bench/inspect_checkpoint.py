@@ -62,6 +62,7 @@ AUDIO_CONFIG_KEYWORDS = (
 )
 
 CODEC_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("angle-bracket code_quantizer (<<code>_<quantizer>>)", re.compile(r"^<\d+_\d+>$")),
     ("code_quantizer (<code>_<quantizer>)", re.compile(r"^\d+_\d+$")),
     ("bracketed audio token (<|audio_N|>)", re.compile(r"^<\|?audio[_-]\d+\|?>$", re.I)),
     (
@@ -235,12 +236,16 @@ def detect_audio_token_range(vocab: dict[str, int]) -> AudioTokenRange | None:
     return None
 
 
+def _is_codec_unit_token(token: str) -> bool:
+    return any(regex.match(token) for _, regex in CODEC_TOKEN_PATTERNS)
+
+
 def extract_special_tokens(
     tokenizer_config: dict[str, Any] | None,
     tokenizer_json: dict[str, Any] | None,
     special_tokens_map: dict[str, Any] | None = None,
 ) -> dict[str, int | str]:
-    """Collect special and angle-bracketed delimiter tokens with IDs where available."""
+    """Collect special and angle-bracketed delimiter tokens (excluding codec unit tokens)."""
     by_id: dict[str, int] = {}
     symbolic: dict[str, str] = {}
 
@@ -254,6 +259,7 @@ def extract_special_tokens(
             if (
                 isinstance(content, str)
                 and isinstance(tok_id, int)
+                and not _is_codec_unit_token(content)
                 and (is_special or (content.startswith("<") and content.endswith(">")))
             ):
                 by_id[content] = tok_id
@@ -266,6 +272,7 @@ def extract_special_tokens(
             if (
                 isinstance(content, str)
                 and str_id.isdigit()
+                and not _is_codec_unit_token(content)
                 and (entry.get("special") or (content.startswith("<") and content.endswith(">")))
             ):
                 by_id.setdefault(content, int(str_id))

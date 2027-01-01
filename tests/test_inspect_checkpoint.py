@@ -74,6 +74,12 @@ def test_detect_audio_token_range_supports_code_quantizer_and_bracketed() -> Non
     assert atr_bracket.min_token_id == 5000
     assert atr_bracket.token_count == 128
 
+    vocab_angle = {f"<{c}_{q}>": 261008 + c * 8 + q for c in range(16) for q in range(8)}
+    atr_angle = detect_audio_token_range(vocab_angle)
+    assert atr_angle is not None
+    assert atr_angle.min_token_id == 261008
+    assert atr_angle.token_count == 128
+
     assert detect_audio_token_range({"hello": 0, "world": 1}) is None
 
 
