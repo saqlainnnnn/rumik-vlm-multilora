@@ -58,10 +58,10 @@ htmlcov/
 *.parquet
 *.tar
 *.tar.gz
-data/
-checkpoints/
-adapters/
-hf_cache/
+/data/
+/checkpoints/
+/adapters/
+/hf_cache/
 
 # Raw benchmark traces (summaries tracked under results/)
 results/raw/
