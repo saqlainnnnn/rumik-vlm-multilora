@@ -55,22 +55,25 @@ def _clean_text(text: Any) -> str:
     return " ".join(text.split())
 
 
-def _extract_audio_tuple(audio_field: Any, default_sr: int = 24000) -> tuple[list[float], int]:
-    """Extract (mono_or_raw_samples, sample_rate) from a HF Audio dict or raw sequence."""
-    if isinstance(audio_field, dict):
-        raw_arr = audio_field.get("array")
-        sr = int(audio_field.get("sampling_rate", default_sr) or default_sr)
-        if raw_arr is None:
-            return [], sr
-        if hasattr(raw_arr, "tolist"):
-            return list(raw_arr.tolist()), sr
-        return list(raw_arr), sr
+def _extract_audio_tuple(audio_field: Any, default_sr: int = 24000) -> tuple[Any, int]:
+    """Extract (samples, sample_rate) from a HF dict, datasets 4.x AudioDecoder, or sequence."""
+    if audio_field is None:
+        return [], default_sr
     if isinstance(audio_field, (list, tuple)):
         return [float(x) for x in audio_field], default_sr
+    if hasattr(audio_field, "__getitem__") and not isinstance(audio_field, (str, bytes)):
+        try:
+            raw_arr = audio_field["array"]
+            sr = int(audio_field["sampling_rate"] or default_sr)
+            if raw_arr is None:
+                return [], sr
+            return raw_arr, sr
+        except (KeyError, IndexError, TypeError):
+            pass
     return [], default_sr
 
 
-def normalize_rasa_row(row: dict[str, Any], index: int) -> tuple[AudioSample, list[float]]:
+def normalize_rasa_row(row: dict[str, Any], index: int) -> tuple[AudioSample, Any]:
     """Normalize a single row from ai4bharat/Rasa (Hindi schema) into AudioSample + waveform."""
     waveform, sr = _extract_audio_tuple(row.get("audio"), default_sr=48000)
     language = str(row.get("language") or "Hindi").strip()
@@ -79,7 +82,7 @@ def normalize_rasa_row(row: dict[str, Any], index: int) -> tuple[AudioSample, li
     filename = str(row.get("filename") or f"rasa_{index:06d}")
     wav_path = str(row.get("wav_path") or filename)
     duration = _parse_duration_field(row.get("duration"))
-    if duration <= 0.0 and waveform and sr > 0:
+    if duration <= 0.0 and len(waveform) > 0 and sr > 0:
         duration = len(waveform) / float(sr)
 
     speaker_id = f"rasa_{language.lower()}_{gender or 'unknown'}"
@@ -98,7 +101,7 @@ def normalize_rasa_row(row: dict[str, Any], index: int) -> tuple[AudioSample, li
     return sample, waveform
 
 
-def normalize_vaani_row(row: dict[str, Any], index: int) -> tuple[AudioSample, list[float]]:
+def normalize_vaani_row(row: dict[str, Any], index: int) -> tuple[AudioSample, Any]:
     """Normalize a row from ARTPARK-IISc/Vaani-transcription-part into AudioSample + waveform.
 
     Note: `Vaani-transcription-part` does not include a `speaker_id` column by default;
@@ -115,15 +118,13 @@ def normalize_vaani_row(row: dict[str, Any], index: int) -> tuple[AudioSample, l
     speaker_id = str(raw_speaker).strip() if raw_speaker and str(raw_speaker).strip() else None
 
     duration = _parse_duration_field(row.get("duration"))
-    if duration <= 0.0 and waveform and sr > 0:
+    if duration <= 0.0 and len(waveform) > 0 and sr > 0:
         duration = len(waveform) / float(sr)
 
     audio_field = row.get("audio")
-    audio_ref = (
-        str(audio_field.get("path") or f"vaani_{index:06d}")
-        if isinstance(audio_field, dict)
-        else f"vaani_{index:06d}"
-    )
+    audio_ref = f"vaani_{index:06d}"
+    if isinstance(audio_field, dict) and audio_field.get("path"):
+        audio_ref = str(audio_field["path"])
 
     sample = AudioSample(
         sample_id=f"vaani:{index:06d}",

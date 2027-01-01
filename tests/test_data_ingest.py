@@ -70,6 +70,32 @@ def test_normalize_rasa_parses_string_duration_and_vaani_respects_missing_speake
     assert vaani_sample.duration_sec == 1.0
 
 
+def test_normalize_rasa_supports_datasets_v4_audio_decoder_object() -> None:
+    class _FakeAudioDecoder:
+        def __getitem__(self, key: str) -> object:
+            if key == "array":
+                return [0.2, -0.2, 0.3, -0.3]
+            if key == "sampling_rate":
+                return 48000
+            raise KeyError(key)
+
+    sample, wav = normalize_rasa_row(
+        {
+            "filename": "book_001.wav",
+            "text": "यह एक परीक्षण है।",
+            "language": "Hindi",
+            "gender": "Male",
+            "style": "BOOK",
+            "duration": "3.4",
+            "audio": _FakeAudioDecoder(),
+        },
+        index=0,
+    )
+    assert sample.style == "book"
+    assert sample.sample_rate == 48000
+    assert len(wav) == 4
+
+
 def test_audio_qc_gate_enforces_every_rejection_rule() -> None:
     qc = AudioQCConfig()
     sr = 8000

@@ -16,11 +16,13 @@ adapter_selection:
   target_gender: "male"
   studio_preferred_styles:
     - "neutral"
+    - "book"
+    - "indic"
     - "news"
     - "narration"
     - "wikipedia"
-    - "book"
   conv_preferred_styles:
+    - "conv"
     - "conversational"
     - "happy"
     - "excited"

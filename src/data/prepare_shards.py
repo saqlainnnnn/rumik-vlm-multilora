@@ -237,6 +237,13 @@ def run_prepare_shards(
                 encoded_audio_by_id[sample.sample_id] = audio_ids
                 rasa_passed.append((sample, decision))
                 rasa_kept_sec += decision.metrics.duration_sec
+                if len(rasa_passed) % 250 == 0:
+                    logger.info(
+                        "Rasa progress: %d clips encoded (%.2fh / %.2fh target pool)",
+                        len(rasa_passed),
+                        rasa_kept_sec / 3600.0,
+                        rasa_cap_sec / 3600.0,
+                    )
                 if not dry_run and rasa_kept_sec >= rasa_cap_sec:
                     break
         if not dry_run and rasa_passed:
@@ -247,7 +254,7 @@ def run_prepare_shards(
     )
     for sample, waveform in vaani_iter:
         vaani_all_samples.append(sample)
-        if waveform:
+        if len(waveform) > 0:
             decision = evaluate_sample_qc(sample, waveform, data_config.qc)
             vaani_qc.record(decision)
             if decision.passed and sample.speaker_id:
