@@ -33,3 +33,23 @@ adapter_selection:
 
 vaani_replay_transcript_limit: 2000
 vaani_holdout_transcript_limit: 200
+
+prep:
+  first_unit_id: 261008
+  last_unit_id: 277391
+  num_quantizers: 8
+  codebook_size: 2048
+  frame_rate_hz: 12.5
+  audio_start_token_id: 277393
+  audio_end_token_id: 277394
+  val_ratio: 0.05
+  max_audio_tokens: 2048
+  min_audio_frames: 4
+  replay_ratios:
+    male_hi_studio: 0.15
+    male_hinglish_conv: 0.25
+  base_replay_speakers:
+    - "Ira"
+    - "Aisha"
+    - "Siya"
+    - "Zoya"

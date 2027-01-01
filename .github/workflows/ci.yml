@@ -38,3 +38,6 @@ jobs:
 
       - name: Verify Ticket 06 ingestion and Audio QC dry-run
         run: .venv/bin/python -m src.data.ingest --dry-run --output-dir /tmp/ci_ingest_dry_run
+
+      - name: Verify Ticket 07 Mimi pre-tokenization & self-replay dry-run
+        run: .venv/bin/python -m src.data.prepare_shards --dry-run --output-dir /tmp/ci_shards_dry_run

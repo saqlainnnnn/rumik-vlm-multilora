@@ -103,5 +103,9 @@ module = [
     "transformers.*",
     "datasets",
     "datasets.*",
+    "numpy",
+    "numpy.*",
+    "librosa",
+    "librosa.*",
 ]
 ignore_missing_imports = true
