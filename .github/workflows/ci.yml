@@ -22,16 +22,16 @@ jobs:
         run: uv venv --python 3.11 && uv pip install -e ".[dev]"
 
       - name: Lint with ruff
-        run: uv run ruff check .
+        run: .venv/bin/ruff check .
 
       - name: Type-check with mypy
-        run: uv run mypy src tests
+        run: .venv/bin/mypy src tests
 
       - name: Run CPU pytest suite
-        run: uv run pytest -v
+        run: .venv/bin/pytest -v
 
       - name: Verify Ticket 02 checkpoint inspector dry-run
-        run: uv run python -m src.bench.inspect_checkpoint --dry-run
+        run: .venv/bin/python -m src.bench.inspect_checkpoint --dry-run
 
       - name: Verify Ticket 03 compatibility gate dry-run
-        run: uv run python -m src.bench.check_vllm_compat --dry-run
+        run: .venv/bin/python -m src.bench.check_vllm_compat --dry-run
