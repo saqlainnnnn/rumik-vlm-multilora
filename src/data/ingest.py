@@ -142,10 +142,14 @@ def normalize_vaani_row(row: dict[str, Any], index: int) -> tuple[AudioSample, l
     return sample, waveform
 
 
-def stream_hf_dataset_rows(source_cfg: DatasetSourceConfig) -> Iterator[dict[str, Any]]:
+def stream_hf_dataset_rows(
+    source_cfg: DatasetSourceConfig,
+    *,
+    decode_audio: bool = True,
+) -> Iterator[dict[str, Any]]:
     """Stream rows from a Hugging Face dataset (or local path) without full download."""
     try:
-        from datasets import load_dataset
+        from datasets import Audio, load_dataset
     except ImportError as exc:
         raise RuntimeError(
             "The 'datasets' library is required for live HF ingestion. "
@@ -159,6 +163,8 @@ def stream_hf_dataset_rows(source_cfg: DatasetSourceConfig) -> Iterator[dict[str
         split=source_cfg.split,
         streaming=True,
     )
+    if not decode_audio and "audio" in getattr(ds, "column_names", []):
+        ds = ds.cast_column("audio", Audio(decode=False))
     for row in ds:
         if isinstance(row, dict):
             yield row
@@ -182,10 +188,7 @@ def _make_speech_like_waveform(
     active = max(int(0.30 * sample_rate), 1)
     for i in range(total):
         in_speech = (i % period) < active
-        if in_speech:
-            sig = amplitude * math.sin(2.0 * math.pi * 180.0 * i / sample_rate)
-        else:
-            sig = 0.0
+        sig = amplitude * math.sin(2.0 * math.pi * 180.0 * i / sample_rate) if in_speech else 0.0
         val = sig + rng.uniform(-noise_amp, noise_amp)
         if clipped and in_speech:
             val = 1.0 if val >= 0 else -1.0
@@ -324,7 +327,9 @@ def generate_synthetic_dry_run_streams(
     for k, transcript in enumerate(vaani_transcripts):
         # Mix noisy field recordings & cleaner ones to exercise Vaani QC accounting.
         noise = 0.08 if k % 2 == 0 else 0.004
-        wav = _make_speech_like_waveform(2.8, sample_rate, amplitude=0.25, noise_amp=noise, seed=seed + 300 + k)
+        wav = _make_speech_like_waveform(
+            2.8, sample_rate, amplitude=0.25, noise_amp=noise, seed=seed + 300 + k
+        )
         vaani_stream.append(
             normalize_vaani_row(
                 {
@@ -392,7 +397,9 @@ def select_adapter_datasets(
     target_gender = selection_cfg.target_gender.lower()
 
     rasa_gender = [
-        item for item in rasa_passed if not item[0].gender or item[0].gender.lower() == target_gender
+        item
+        for item in rasa_passed
+        if not item[0].gender or item[0].gender.lower() == target_gender
     ]
     vaani_gender = [
         item
@@ -407,7 +414,9 @@ def select_adapter_datasets(
     studio_snr = (
         statistics.median(d.metrics.snr_db for _, d in studio_selected) if studio_selected else 0.0
     )
-    studio_speaker = studio_selected[0][0].speaker_id or "rasa_hindi_male" if studio_selected else "none"
+    studio_speaker = (
+        studio_selected[0][0].speaker_id or "rasa_hindi_male" if studio_selected else "none"
+    )
 
     sel_studio = AdapterDatasetSelection(
         adapter_name=studio_adapter_name,
@@ -420,7 +429,7 @@ def select_adapter_datasets(
         fallback_reason=None,
     )
 
-    # Adapter 2: Check Vaani single-speaker candidates first (requires explicit speaker_id + duration).
+    # Adapter 2: Check Vaani single-speaker candidates (requires explicit speaker_id + duration).
     by_vaani_speaker: dict[str, list[tuple[AudioSample, QCDecision]]] = {}
     for sample, decision in vaani_gender:
         if sample.speaker_id:
@@ -463,7 +472,9 @@ def select_adapter_datasets(
         conv_snr = (
             statistics.median(d.metrics.snr_db for _, d in conv_selected) if conv_selected else 0.0
         )
-        conv_speaker = conv_selected[0][0].speaker_id or "rasa_hindi_male" if conv_selected else "none"
+        conv_speaker = (
+            conv_selected[0][0].speaker_id or "rasa_hindi_male" if conv_selected else "none"
+        )
         sel_conv = AdapterDatasetSelection(
             adapter_name=conv_adapter_name,
             speaker_tag=conv_speaker_tag,
@@ -490,7 +501,7 @@ def split_vaani_transcripts(
     min_text_chars: int = 3,
     seed: int = 42,
 ) -> tuple[list[TranscriptPromptRecord], list[TranscriptPromptRecord]]:
-    """Deduplicate Vaani transcripts and produce strictly disjoint replay vs. holdout prompt sets."""
+    """Deduplicate Vaani transcripts and build strictly disjoint replay vs. holdout sets."""
     seen_texts: set[str] = set()
     unique_samples: list[AudioSample] = []
     for sample in vaani_samples:
@@ -558,8 +569,12 @@ def run_ingestion_pipeline(
     else:
         rasa_cfg = models_config.datasets["rasa"]
         vaani_cfg = models_config.datasets["vaani"]
-        rasa_iter = (normalize_rasa_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(rasa_cfg)))
-        vaani_iter = (normalize_vaani_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(vaani_cfg)))
+        rasa_iter = (
+            normalize_rasa_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(rasa_cfg))
+        )
+        vaani_iter = (
+            normalize_vaani_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(vaani_cfg))
+        )
 
     rasa_qc = QCAggregator("rasa")
     vaani_qc = QCAggregator("vaani")

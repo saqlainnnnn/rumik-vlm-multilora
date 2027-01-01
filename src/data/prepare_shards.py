@@ -17,6 +17,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gc
+import json
 import logging
 import random
 import sys
@@ -83,6 +85,56 @@ def _split_train_val(items: Sequence[T], val_ratio: float, seed: int) -> tuple[l
     return buf[val_count:], buf[:val_count]
 
 
+def _save_rasa_cache(
+    cache_path: Path,
+    rasa_passed: Sequence[tuple[AudioSample, QCDecision]],
+    encoded_audio_by_id: dict[str, list[int]],
+) -> None:
+    """Persist encoded Rasa samples so reruns skip HF streaming + Mimi encoding."""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with cache_path.open("w", encoding="utf-8") as handle:
+        for sample, decision in rasa_passed:
+            row = {
+                "sample": sample.model_dump(),
+                "decision": decision.model_dump(),
+                "audio_token_ids": encoded_audio_by_id[sample.sample_id],
+            }
+            handle.write(json.dumps(row) + "\n")
+    logger.info("Cached %d Mimi-encoded Rasa clips to %s", len(rasa_passed), cache_path)
+
+
+def _load_rasa_cache(
+    cache_path: Path,
+) -> tuple[list[tuple[AudioSample, QCDecision]], dict[str, list[int]]]:
+    """Load previously Mimi-encoded Rasa samples from disk/Drive cache."""
+    rasa_passed: list[tuple[AudioSample, QCDecision]] = []
+    encoded: dict[str, list[int]] = {}
+    with cache_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            row = json.loads(stripped)
+            sample = AudioSample.model_validate(row["sample"])
+            decision = QCDecision.model_validate(row["decision"])
+            rasa_passed.append((sample, decision))
+            encoded[sample.sample_id] = [int(t) for t in row["audio_token_ids"]]
+    logger.info("Loaded %d cached Mimi-encoded Rasa clips from %s", len(rasa_passed), cache_path)
+    return rasa_passed, encoded
+
+
+def _release_gpu_memory() -> None:
+    """Free GPU memory before handing off from Mimi encoder to vLLM replay engine."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
 def upload_shards_to_hf_hub(output_dir: Path, repo_id: str, private: bool = True) -> None:
     """Optionally push compact pre-tokenized JSONL shards and manifest to Hugging Face Hub."""
     from huggingface_hub import HfApi
@@ -136,6 +188,14 @@ def run_prepare_shards(
     )
 
     # 1. Stream Rasa + Vaani through Ticket 06 Audio QC, Mimi-encoding target clips on the fly.
+    rasa_cache_path = output_dir / ".rasa_encoded_cache.jsonl"
+    rasa_qc = QCAggregator("rasa")
+    vaani_qc = QCAggregator("vaani")
+    rasa_passed: list[tuple[AudioSample, QCDecision]] = []
+    vaani_passed: list[tuple[AudioSample, QCDecision]] = []
+    vaani_all_samples: list[AudioSample] = []
+    encoded_audio_by_id: dict[str, list[int]] = {}
+
     if dry_run:
         rasa_iter: Iterable[tuple[AudioSample, list[float]]]
         vaani_iter: Iterable[tuple[AudioSample, list[float]]]
@@ -146,62 +206,68 @@ def run_prepare_shards(
         rasa_iter = (
             normalize_rasa_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(rasa_cfg))
         )
+        # Skip decoding Vaani audio when streaming transcripts (no speaker_id in HF Vaani).
         vaani_iter = (
-            normalize_vaani_row(r, idx) for idx, r in enumerate(stream_hf_dataset_rows(vaani_cfg))
+            normalize_vaani_row(r, idx)
+            for idx, r in enumerate(stream_hf_dataset_rows(vaani_cfg, decode_audio=False))
         )
 
-    rasa_qc = QCAggregator("rasa")
-    vaani_qc = QCAggregator("vaani")
-    rasa_passed: list[tuple[AudioSample, QCDecision]] = []
-    vaani_passed: list[tuple[AudioSample, QCDecision]] = []
-    vaani_all_samples: list[AudioSample] = []
-    encoded_audio_by_id: dict[str, list[int]] = {}
+    if not dry_run and rasa_cache_path.exists():
+        rasa_passed, encoded_audio_by_id = _load_rasa_cache(rasa_cache_path)
+    else:
+        target_gender = data_config.adapter_selection.target_gender.lower()
+        rasa_cap_sec = data_config.adapter_selection.max_hours_per_adapter * 3600.0 * 2.0
+        rasa_kept_sec = 0.0
 
-    target_gender = data_config.adapter_selection.target_gender.lower()
-    rasa_cap_sec = data_config.adapter_selection.max_hours_per_adapter * 3600.0 * 2.0
-    rasa_kept_sec = 0.0
-
-    for sample, waveform in rasa_iter:
-        if sample.gender and sample.gender.lower() != target_gender:
-            continue
-        decision = evaluate_sample_qc(sample, waveform, data_config.qc)
-        rasa_qc.record(decision)
-        if decision.passed:
-            codes = encoder.encode_waveform(waveform, sample.sample_rate)
-            audio_ids = codes_to_audio_tokens(
-                codes,
-                first_unit_id=prep_cfg.first_unit_id,
-                num_quantizers=prep_cfg.num_quantizers,
-                codebook_size=prep_cfg.codebook_size,
-                audio_end_token_id=prep_cfg.audio_end_token_id,
-                append_end_token=True,
-            )
-            encoded_audio_by_id[sample.sample_id] = audio_ids
-            rasa_passed.append((sample, decision))
-            rasa_kept_sec += decision.metrics.duration_sec
-            if not dry_run and rasa_kept_sec >= rasa_cap_sec:
-                break
+        for sample, waveform in rasa_iter:
+            if sample.gender and sample.gender.lower() != target_gender:
+                continue
+            decision = evaluate_sample_qc(sample, waveform, data_config.qc)
+            rasa_qc.record(decision)
+            if decision.passed:
+                codes = encoder.encode_waveform(waveform, sample.sample_rate)
+                audio_ids = codes_to_audio_tokens(
+                    codes,
+                    first_unit_id=prep_cfg.first_unit_id,
+                    num_quantizers=prep_cfg.num_quantizers,
+                    codebook_size=prep_cfg.codebook_size,
+                    audio_end_token_id=prep_cfg.audio_end_token_id,
+                    append_end_token=True,
+                )
+                encoded_audio_by_id[sample.sample_id] = audio_ids
+                rasa_passed.append((sample, decision))
+                rasa_kept_sec += decision.metrics.duration_sec
+                if not dry_run and rasa_kept_sec >= rasa_cap_sec:
+                    break
+        if not dry_run and rasa_passed:
+            _save_rasa_cache(rasa_cache_path, rasa_passed, encoded_audio_by_id)
 
     vaani_transcript_cap = (
         data_config.vaani_replay_transcript_limit + data_config.vaani_holdout_transcript_limit
     )
     for sample, waveform in vaani_iter:
         vaani_all_samples.append(sample)
-        decision = evaluate_sample_qc(sample, waveform, data_config.qc)
-        vaani_qc.record(decision)
-        if decision.passed and sample.speaker_id:
-            codes = encoder.encode_waveform(waveform, sample.sample_rate)
-            encoded_audio_by_id[sample.sample_id] = codes_to_audio_tokens(
-                codes,
-                first_unit_id=prep_cfg.first_unit_id,
-                num_quantizers=prep_cfg.num_quantizers,
-                codebook_size=prep_cfg.codebook_size,
-                audio_end_token_id=prep_cfg.audio_end_token_id,
-                append_end_token=True,
-            )
-            vaani_passed.append((sample, decision))
+        if waveform:
+            decision = evaluate_sample_qc(sample, waveform, data_config.qc)
+            vaani_qc.record(decision)
+            if decision.passed and sample.speaker_id:
+                codes = encoder.encode_waveform(waveform, sample.sample_rate)
+                encoded_audio_by_id[sample.sample_id] = codes_to_audio_tokens(
+                    codes,
+                    first_unit_id=prep_cfg.first_unit_id,
+                    num_quantizers=prep_cfg.num_quantizers,
+                    codebook_size=prep_cfg.codebook_size,
+                    audio_end_token_id=prep_cfg.audio_end_token_id,
+                    append_end_token=True,
+                )
+                vaani_passed.append((sample, decision))
         if not dry_run and len(vaani_all_samples) >= vaani_transcript_cap * 2:
             break
+
+    # Release Mimi GPU VRAM cleanly before vLLM spins up for self-replay synthesis.
+    if mimi_encoder is None and not dry_run:
+        del encoder
+        _release_gpu_memory()
 
     # 2. Select Adapter 1 & Adapter 2 target manifests + strictly disjoint Vaani replay/holdout.
     adapter_specs = models_config.adapters
