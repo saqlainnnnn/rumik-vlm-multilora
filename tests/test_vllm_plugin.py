@@ -14,6 +14,7 @@ from src.serving.vllm_plugin import (
     apply_audio_mask_and_stop_python,
     extract_audio_vocab_spec,
     register,
+    resolve_tied_lm_head,
     route_checkpoint_weights,
 )
 
@@ -119,3 +120,21 @@ def test_vllm_general_plugins_entrypoint_is_registered() -> None:
         for ep in importlib.metadata.entry_points(group="vllm.general_plugins")
     }
     assert eps.get("rumik_oss_vllm_plugin") == "src.serving.vllm_plugin:register"
+
+
+def test_resolve_tied_lm_head_unwraps_lora_embedding_even_with_weight_property() -> None:
+    class _BaseEmbed:
+        weight = "base_w"
+        quant_method = "unquantized"
+
+    class _LoraWrappedEmbed:
+        base_layer = _BaseEmbed()
+
+        @property
+        def weight(self) -> str:
+            return self.base_layer.weight
+
+    base = _BaseEmbed()
+    wrapped = _LoraWrappedEmbed()
+    assert resolve_tied_lm_head(base) is base
+    assert resolve_tied_lm_head(wrapped) is wrapped.base_layer

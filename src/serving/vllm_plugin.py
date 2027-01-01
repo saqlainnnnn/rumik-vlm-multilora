@@ -126,6 +126,16 @@ def apply_audio_mask_and_stop_python(
     return masked_rows
 
 
+def resolve_tied_lm_head(embed_tokens: Any) -> Any:
+    """Unwrap VocabParallelEmbeddingWithLoRA -> base_layer for vLLM LogitsProcessor.
+
+    Works around a vLLM 0.23.0 bug in CohereForCausalLM.compute_logits where
+    hasattr(embed_tokens, "weight") is True on VocabParallelEmbeddingWithLoRA,
+    causing LogitsProcessor to fail looking up quant_method on the wrapper.
+    """
+    return getattr(embed_tokens, "base_layer", embed_tokens)
+
+
 def register(registry: Any | None = None) -> None:
     """vLLM `vllm.general_plugins` entrypoint registering RumikOSSForCausalLM."""
     if registry is None:
@@ -192,7 +202,8 @@ if _VLLM_RUNTIME_AVAILABLE:
 
         def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
             """Mask logits to audio vocabulary and apply batched stop_predictor override."""
-            logits: torch.Tensor | None = super().compute_logits(hidden_states)
+            lm_head = resolve_tied_lm_head(self.model.embed_tokens)
+            logits: torch.Tensor | None = self.logits_processor(lm_head, hidden_states)
             if logits is None:
                 return None
 
