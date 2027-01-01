@@ -1,0 +1,35 @@
+base_model_id: "rumik-ai/rumik-oss-1"
+silver_model_id: "Sanyam0605/rumik-oss-1-male"
+mimi_codec_id: "kyutai/mimi"
+artifact_hub_namespace: ""
+
+datasets:
+  rasa:
+    repo_id: "ai4bharat/Rasa"
+    split: "train"
+    language: "Hindi"
+    gated: true
+  vaani:
+    repo_id: "ARTPARK-IISc/Vaani"
+    split: "train"
+    language: "Hindi"
+    gated: true
+
+adapters:
+  - name: "male_hi_studio"
+    speaker_tag: "kabir"
+    description: "Clean studio Hindi male voice adapter trained on ai4bharat/Rasa + Vaani self-replay"
+    rank: 16
+    alpha: 32
+    max_size_mb: 80
+  - name: "male_hinglish_conv"
+    speaker_tag: "rohan"
+    description: "Conversational Hinglish male voice adapter trained on QC-filtered Vaani/Rasa + self-replay"
+    rank: 16
+    alpha: 32
+    max_size_mb: 80
+
+frozen_module_patterns:
+  - "stop_predictor"
+  - "embed_tokens"
+  - "lm_head"

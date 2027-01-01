@@ -1,0 +1,12 @@
+name: "a100_80gb"
+gpu_model: "NVIDIA A100 80GB"
+vram_gb: 80
+dtype: "bfloat16"
+gpu_memory_utilization: 0.90
+mimi_reserved_mb: 512
+max_model_len: 8192
+max_num_seqs: 128
+max_loras: 16
+max_lora_rank: 64
+max_cpu_loras: 32
+hourly_rate_usd: 1.69

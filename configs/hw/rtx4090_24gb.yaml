@@ -1,0 +1,12 @@
+name: "rtx4090_24gb"
+gpu_model: "NVIDIA RTX 4090"
+vram_gb: 24
+dtype: "bfloat16"
+gpu_memory_utilization: 0.82
+mimi_reserved_mb: 512
+max_model_len: 4096
+max_num_seqs: 32
+max_loras: 4
+max_lora_rank: 32
+max_cpu_loras: 8
+hourly_rate_usd: 0.59

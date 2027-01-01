@@ -1,0 +1,84 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rumik-vllm-multilora"
+version = "0.1.0"
+description = "Production-grade Multi-LoRA Voice Inference & Benchmarking for rumik-oss-1 on vLLM"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "pydantic>=2.7,<3.0",
+    "pyyaml>=6.0.1,<7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<9.0",
+    "pytest-asyncio>=0.23,<1.0",
+    "ruff>=0.6,<1.0",
+    "mypy>=1.11,<2.0",
+    "types-PyYAML>=6.0.12",
+]
+compat = [
+    "huggingface-hub>=0.25,<1.0",
+    "transformers>=4.46,<5.0",
+    "peft>=0.13,<1.0",
+    "safetensors>=0.4.5,<1.0",
+]
+train = [
+    "torch>=2.4,<3.0",
+    "transformers>=4.46,<5.0",
+    "peft>=0.13,<1.0",
+    "datasets>=3.0,<4.0",
+    "accelerate>=1.0,<2.0",
+    "safetensors>=0.4.5,<1.0",
+    "huggingface-hub>=0.25,<1.0",
+    "soundfile>=0.12,<1.0",
+    "librosa>=0.10,<1.0",
+    "numpy>=1.26,<3.0",
+]
+serve = [
+    "vllm>=0.6.4",
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.32,<1.0",
+    "httpx>=0.27,<1.0",
+    "prometheus-client>=0.21,<1.0",
+    "huggingface-hub>=0.25,<1.0",
+    "safetensors>=0.4.5,<1.0",
+]
+bench = [
+    "httpx>=0.27,<1.0",
+    "numpy>=1.26,<3.0",
+    "pandas>=2.2,<3.0",
+    "matplotlib>=3.9,<4.0",
+    "huggingface-hub>=0.25,<1.0",
+    "rich>=13.8,<14.0",
+]
+
+[project.scripts]
+rumik-compat-gate = "src.bench.check_vllm_compat:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+exclude = ["notebooks/"]
