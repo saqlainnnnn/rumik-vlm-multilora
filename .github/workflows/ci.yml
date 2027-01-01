@@ -30,5 +30,8 @@ jobs:
       - name: Run CPU pytest suite
         run: uv run pytest -v
 
-      - name: Verify Phase 0 compatibility gate dry-run
+      - name: Verify Ticket 02 checkpoint inspector dry-run
+        run: uv run python -m src.bench.inspect_checkpoint --dry-run
+
+      - name: Verify Ticket 03 compatibility gate dry-run
         run: uv run python -m src.bench.check_vllm_compat --dry-run

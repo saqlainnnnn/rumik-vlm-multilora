@@ -59,6 +59,7 @@ bench = [
 ]
 
 [project.scripts]
+rumik-inspect = "src.bench.inspect_checkpoint:main"
 rumik-compat-gate = "src.bench.check_vllm_compat:main"
 
 [tool.setuptools.packages.find]
@@ -82,3 +83,20 @@ strict = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 exclude = ["notebooks/"]
+
+[[tool.mypy.overrides]]
+module = [
+    "huggingface_hub",
+    "huggingface_hub.*",
+    "vllm",
+    "vllm.*",
+    "torch",
+    "torch.*",
+    "safetensors",
+    "safetensors.*",
+    "peft",
+    "peft.*",
+    "transformers",
+    "transformers.*",
+]
+ignore_missing_imports = true
